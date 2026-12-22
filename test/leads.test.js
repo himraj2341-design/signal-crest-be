@@ -40,7 +40,7 @@ before(async () => {
     ...loadConfig({
       FRESHWAY_BASE_URL: `http://127.0.0.1:${mock.address().port}`,
       FRESHWAY_API_KEY: 'fw_test_sk_abc',
-      FRESHWAY_CAMPAIGN_NAME: 'PL-TEST-01',
+      FRESHWAY_CAMPAIGNS: 'PL-40, PL-20, PL-10',
       CONSENT_LANGUAGE: 'I agree to be contacted.',
       LANDING_PAGE_URL: 'https://www.example.com/apply',
       FALLBACK_IP_ADDRESS: '203.0.113.10',
@@ -132,7 +132,8 @@ test('accepted lead: server fields added, payout hidden, safe headers only', asy
   assert.equal(sent.url, '/v1/personal-loans/leads');
   assert.equal(sent.headers.authorization, 'Bearer fw_test_sk_abc');
   assert.equal(sent.headers.origin, undefined);
-  assert.equal(sent.body.campaignName, 'PL-TEST-01');
+  assert.equal(sent.body.campaignName, 'PL-40');
+  assert.equal(received.length, 1); // accepted at the top: no lower campaign tried
   assert.equal(sent.body.ipAddress, '203.0.113.10');
   assert.equal(sent.body.userAgent, 'Mozilla/5.0 test');
   assert.equal(sent.body.consentLanguage, 'I agree to be contacted.');
@@ -141,12 +142,80 @@ test('accepted lead: server fields added, payout hidden, safe headers only', asy
   assert.ok(sent.body.submittedAt);
 });
 
-test('declined lead returns status false with reason', async () => {
-  queue.push({ status: 200, body: { leadId: 'L2', status: 'declined', declineReason: 'noBuyerMatch' } });
+const declined = (leadId, declineReason = 'noBuyerMatch') => ({ status: 200, body: { leadId, status: 'declined', declineReason } });
+const sentCampaigns = () => received.map((r) => r.body.campaignName);
+
+test('declined in every campaign: each is tried in order, last decline returned', async () => {
+  queue.push(declined('L2a'), declined('L2b'), declined('L2c', 'failedFraudChecks'));
   const r = await post(validLead());
   assert.equal(r.http, 200);
   assert.equal(r.json.status, false);
-  assert.equal(r.json.data.declineReason, 'noBuyerMatch');
+  assert.equal(r.json.data.leadId, 'L2c');
+  assert.equal(r.json.data.declineReason, 'failedFraudChecks');
+  assert.deepEqual(sentCampaigns(), ['PL-40', 'PL-20', 'PL-10']);
+  // Same lead each time, only the campaign changes.
+  assert.equal(new Set(received.map((x) => x.body.submittedAt)).size, 1);
+  assert.equal(new Set(received.map((x) => x.headers['x-request-id'])).size, 3);
+});
+
+test('declined at the top, accepted lower down: stops at the first acceptance', async () => {
+  queue.push(declined('L4a'), { status: 200, body: { leadId: 'L4b', status: 'accepted', redirectUrl: 'https://b.example.com', payout: '20.00' } });
+  const r = await post(validLead());
+  assert.equal(r.http, 200);
+  assert.equal(r.json.status, true);
+  assert.equal(r.json.data.leadId, 'L4b');
+  assert.equal('payout' in r.json.data, false);
+  assert.deepEqual(sentCampaigns(), ['PL-40', 'PL-20']);
+});
+
+test('an inactive campaign is skipped, not fatal', async () => {
+  queue.push(
+    { status: 400, body: { type: 'https://docs.freshwayleads.com/errors/validation-failed', errors: [{ field: 'campaignName', code: 'notAllowedValue', message: 'x' }] } },
+    { status: 200, body: { leadId: 'L5', status: 'accepted' } },
+  );
+  const r = await post(validLead());
+  assert.equal(r.http, 200);
+  assert.equal(r.json.status, true);
+  assert.deepEqual(sentCampaigns(), ['PL-40', 'PL-20']);
+});
+
+test('every campaign inactive: generic 502', async () => {
+  const inactive = { status: 400, body: { type: 'https://docs.freshwayleads.com/errors/validation-failed', errors: [{ field: 'campaignName', code: 'notAllowedValue', message: 'x' }] } };
+  queue.push(inactive, inactive, inactive);
+  const r = await post(validLead());
+  assert.equal(r.http, 502);
+  assert.equal(received.length, 3);
+});
+
+test('Freshway down after a decline: the decline is the answer, no resubmit invited', async () => {
+  queue.push(declined('L6'), { status: 500, body: { type: '.../errors/internal-error' } });
+  const r = await post(validLead());
+  assert.equal(r.http, 200);
+  assert.equal(r.json.status, false);
+  assert.equal(r.json.data.leadId, 'L6');
+  assert.deepEqual(sentCampaigns(), ['PL-40', 'PL-20']);
+});
+
+test('timeout after a decline stops the ladder and says do not resubmit', async () => {
+  queue.push(declined('L7'), { hang: true });
+  const r = await post(validLead());
+  assert.equal(r.http, 504);
+  assert.equal(received.length, 2);
+});
+
+test('a consumer field error stops the ladder at the first campaign', async () => {
+  queue.push({ status: 400, body: { type: 'https://docs.freshwayleads.com/errors/validation-failed', errors: [{ field: 'phone', code: 'invalidFormat', message: 'bad' }] } });
+  const r = await post(validLead());
+  assert.equal(r.http, 400);
+  assert.equal(received.length, 1);
+});
+
+test('config: FRESHWAY_CAMPAIGNS order kept, old single name still accepted, duplicates refused', () => {
+  const base = { FRESHWAY_API_KEY: 'fw_test_sk_x', CONSENT_LANGUAGE: 'x' };
+  assert.deepEqual(loadConfig({ ...base, FRESHWAY_CAMPAIGNS: ' 4305L,4304L , 4301L,' }).campaigns, ['4305L', '4304L', '4301L']);
+  assert.deepEqual(loadConfig({ ...base, FRESHWAY_CAMPAIGN_NAME: 'Only' }).campaigns, ['Only']);
+  assert.throws(() => loadConfig({ ...base, FRESHWAY_CAMPAIGNS: 'A,a' }), /same campaign twice/);
+  assert.throws(() => loadConfig(base), /FRESHWAY_CAMPAIGNS is required/);
 });
 
 test('missing and wrongly typed fields are rejected locally', async () => {

@@ -48,7 +48,7 @@ the request, or from `LANDING_PAGE_URL` when the request doesn't include it. Unk
 | Not eligible (age, income, employment) | 400 | `false` | `errors: [{ field, code: "notEligible", message }]` |
 | IP outside the US, or data center/VPN/proxy/Tor | 403 | `false` | `reason: "nonUsIp"` or `"nonResidentialIp"` |
 | Too many submissions from this IP | 429 | `false` | `{}` |
-| Freshway rejected our configuration (key, campaign...) | 502 | `false` | `{}` (details are in the server logs) |
+| Freshway rejected our configuration (key, every campaign inactive...) | 502 | `false` | `{}` (details are in the server logs) |
 | Freshway busy or down | 503 | `false` | `{}` |
 | Freshway timed out | 504 | `false` | `{}`. **Don't let the user resubmit**: the lead may already have been sold. |
 
@@ -67,6 +67,26 @@ Checks run in this order. The first one that fails stops the request, and nothin
    - If no provider answers, the lead is sent anyway, and `ip_check.unavailable` is logged.
    - Providers sometimes disagree. Google's 8.8.8.8 is "datacenter" to ipquery.io but "Business"
      (allowed) to proxycheck.io, so a borderline IP can pass on one request and fail on the next.
+
+### Campaign ladder
+
+`FRESHWAY_CAMPAIGNS` lists the campaign IDs, highest price first (for example
+`4305L,4304L,4303L,4302L,4301L` for $40, $20, $10, $5, $1). After the checks above pass, the lead is sent
+to the first campaign. Then:
+
+- **Declined:** the same lead (same `submittedAt` and `consentAt`) is sent to the next campaign. If every
+  campaign declines, the frontend gets the last decline.
+- **Accepted:** the ladder stops and the frontend gets the acceptance and its `redirectUrl`.
+- **A campaign Freshway doesn't recognise** (`campaignName: notAllowedValue`): logged as an error and
+  skipped, so one inactive ID doesn't lose the lead.
+- **Anything else** stops the ladder: a field error (400), a timeout (504, "do not resubmit"), or Freshway
+  busy or down. If an earlier campaign already declined, the frontend gets that decline instead of
+  "try again", so a resubmit never restarts the ladder at the top.
+- No new campaign is started once 45 seconds have passed, to stay within nginx's 90-second timeout.
+
+Each campaign call is a separate Freshway request with its own request ID, and each one is in the
+Freshway request log. The `lead.submitted` line in the app log lists them under `tiers`, and names the
+campaign that decided the lead. Up to five calls per lead count against Freshway's 100-per-minute limit.
 
 `payout` is never sent to the frontend. Every response has an `X-Request-Id` header. Search the logs
 for that ID when you investigate a submission.

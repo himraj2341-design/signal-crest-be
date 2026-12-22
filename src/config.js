@@ -42,12 +42,22 @@ export function loadConfig(env = process.env) {
 
   const freshwayBaseUrl = (env.FRESHWAY_BASE_URL?.trim() || SANDBOX_URL).replace(/\/+$/, '');
   const freshwayApiKey = required(env, 'FRESHWAY_API_KEY', errors);
-  const campaignName = required(env, 'FRESHWAY_CAMPAIGN_NAME', errors);
-  const consentLanguage = required(env, 'CONSENT_LANGUAGE', errors);
-
-  if (campaignName && campaignName.length > 200) {
-    errors.push('FRESHWAY_CAMPAIGN_NAME must be at most 200 characters');
+  // Campaigns, highest price first. A lead goes to the first; when Freshway declines it,
+  // it goes to the next. FRESHWAY_CAMPAIGN_NAME (one campaign) is still read when
+  // FRESHWAY_CAMPAIGNS is not set.
+  const campaignsRaw = env.FRESHWAY_CAMPAIGNS?.trim() || env.FRESHWAY_CAMPAIGN_NAME?.trim() || '';
+  const campaigns = campaignsRaw
+    .split(',')
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (!campaigns.length) errors.push('FRESHWAY_CAMPAIGNS is required (comma-separated, highest price first)');
+  for (const c of campaigns) {
+    if (c.length > 200) errors.push(`Campaign "${c.slice(0, 20)}..." must be at most 200 characters`);
   }
+  if (new Set(campaigns.map((c) => c.toLowerCase())).size !== campaigns.length) {
+    errors.push('FRESHWAY_CAMPAIGNS lists the same campaign twice');
+  }
+  const consentLanguage = required(env, 'CONSENT_LANGUAGE', errors);
   if (consentLanguage) {
     if (consentLanguage.length > 1000) {
       errors.push(`CONSENT_LANGUAGE must be at most 1000 characters (it is ${consentLanguage.length})`);
@@ -99,7 +109,7 @@ export function loadConfig(env = process.env) {
 
     freshwayBaseUrl,
     freshwayApiKey,
-    campaignName,
+    campaigns,
     consentLanguage,
     landingPageUrl,
 
@@ -109,6 +119,9 @@ export function loadConfig(env = process.env) {
     freshwayMaxAttempts: 3,
     freshwayRetryBaseDelayMs: 1_000,
     freshwayMaxRetryAfterMs: 10_000,
+    // No lower-priced campaign is started after this long, so the answer stays well within
+    // nginx's 90 s proxy timeout and the frontend's 95 s wait.
+    campaignLadderBudgetMs: 45_000,
   };
 
   if (config.fallbackIpAddress && config.nodeEnv === 'production') {

@@ -150,7 +150,6 @@ export function createLeadsRouter(config, freshwayClient, ipChecker) {
     const payload = {
       ...lead,
       landingPageUrl: lead.landingPageUrl ?? config.landingPageUrl,
-      campaignName: config.campaignName,
       submittedAt: now,
       consent: true,
       consentAt: now,
@@ -159,28 +158,72 @@ export function createLeadsRouter(config, freshwayClient, ipChecker) {
       userAgent,
     };
 
+    // Campaign ladder: highest price first. Only a "declined" answer moves the lead to the
+    // next campaign. Anything else (accepted, a field error, Freshway down, a timeout) ends it.
     let out;
-    try {
-      const result = await freshwayClient.submitLead(payload, { requestId });
-      log.freshwayRequestId = result.requestId;
-      log.httpStatus = result.httpStatus;
-      log.attempts = result.attempts;
-      log.rateLimitRemaining = result.rateLimitRemaining;
-      out = mapFreshwayResult(result, log);
-    } catch (err) {
-      if (!(err instanceof FreshwayNetworkError)) throw err;
-      log.level = 'error';
-      log.networkError = err.code;
-      log.timedOut = err.timedOut;
-      log.attempts = err.attempts;
-      // After a timeout the lead may already be sold, so tell the user not to resubmit.
-      out = err.timedOut
-        ? { httpStatus: 504, status: false, message: MESSAGES.timeout, data: {} }
-        : { httpStatus: 503, status: false, message: MESSAGES.unavailable, data: {} };
-    }
+    let lastDecline; // the most recent "declined" answer, already mapped for the frontend
+    const tiers = [];
+    let level = 'info';
+    for (const [index, campaignName] of config.campaigns.entries()) {
+      if (index > 0 && Date.now() - started > config.campaignLadderBudgetMs) {
+        tiers.push({ campaign: campaignName, skipped: 'timeBudget' });
+        break;
+      }
+      const tierLog = { campaign: campaignName };
+      tiers.push(tierLog);
+      const tierRequestId = index === 0 ? requestId : randomUUID();
 
-    const { level = 'info', ...fields } = log;
-    logger[level]('lead.submitted', { ...fields, responseStatus: out.httpStatus, durationMs: Date.now() - started });
+      let tierOut;
+      try {
+        const result = await freshwayClient.submitLead({ ...payload, campaignName }, { requestId: tierRequestId });
+        tierLog.freshwayRequestId = result.requestId;
+        tierLog.httpStatus = result.httpStatus;
+        tierLog.attempts = result.attempts;
+        tierLog.rateLimitRemaining = result.rateLimitRemaining;
+        tierOut = mapFreshwayResult(result, tierLog);
+      } catch (err) {
+        if (!(err instanceof FreshwayNetworkError)) throw err;
+        tierLog.level = 'error';
+        tierLog.networkError = err.code;
+        tierLog.timedOut = err.timedOut;
+        tierLog.attempts = err.attempts;
+        // After a timeout the lead may already be sold, so tell the user not to resubmit.
+        tierOut = err.timedOut
+          ? { httpStatus: 504, status: false, message: MESSAGES.timeout, data: {} }
+          : { httpStatus: 503, status: false, message: MESSAGES.unavailable, data: {} };
+      }
+      if (tierLog.level === 'error') level = 'error';
+      delete tierLog.level;
+
+      // This campaign is not active for our key: the lead was not processed. Log it as an
+      // error and try the next campaign rather than lose the lead.
+      const inactiveCampaign =
+        tierOut.httpStatus === 502 && tierLog.errorFields?.length === 1 && tierLog.errorFields[0].startsWith('campaignName:');
+
+      if (tierLog.leadStatus === 'declined' || inactiveCampaign) {
+        if (tierLog.leadStatus === 'declined') lastDecline = tierOut;
+        out = tierOut;
+        continue;
+      }
+      // A decline earlier on the ladder is a final answer for the consumer: if a lower
+      // campaign then fails for another reason (busy, down, unreachable before sending),
+      // report the decline instead of inviting a resubmit that would restart at the top.
+      // A timeout (504) is kept: that lead may have been sold.
+      out = lastDecline && tierOut.httpStatus !== 504 && tierOut.httpStatus !== 200 && tierOut.httpStatus !== 400 ? lastDecline : tierOut;
+      break;
+    }
+    if (lastDecline && out.httpStatus === 502) out = lastDecline; // remaining campaigns were inactive
+
+    const decided = tiers.findLast((t) => t.leadStatus);
+    logger[level]('lead.submitted', {
+      ...log,
+      campaign: decided?.campaign,
+      leadStatus: decided?.leadStatus,
+      leadId: decided?.leadId,
+      tiers,
+      responseStatus: out.httpStatus,
+      durationMs: Date.now() - started,
+    });
     return sendResponse(res, out.httpStatus, out.status, out.message, out.data);
   });
 
