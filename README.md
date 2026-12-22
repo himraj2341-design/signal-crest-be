@@ -74,8 +74,14 @@ Checks run in this order. The first one that fails stops the request, and nothin
 `4305L,4304L,4303L,4302L,4301L` for $40, $20, $10, $5, $1). After the checks above pass, the lead is sent
 to the first campaign. Then:
 
-- **Declined:** the same lead (same `submittedAt` and `consentAt`) is sent to the next campaign. If every
-  campaign declines, the frontend gets the last decline.
+- **Declined because of price** (`declineReason: belowMinimumPrice`): the same lead (same `submittedAt`
+  and `consentAt`) is sent to the next, cheaper campaign. If every campaign declines, the frontend gets
+  the last decline. Freshway documents this reason but doesn't return it yet, so today no lead goes
+  past the first campaign.
+- **Declined for any other reason** (`noBuyerMatch`, `failedFraudChecks`...): final, nothing else is sent.
+  Freshway says not to retry these, and a cheaper campaign only asks the same buyers again, which adds
+  another rejected lead to the dashboard. The reasons that move a lead down are in
+  `PRICE_DECLINE_REASONS` in `src/routes/leads.js`.
 - **Accepted:** the ladder stops and the frontend gets the acceptance and its `redirectUrl`.
 - **A campaign Freshway doesn't recognise** (`campaignName: notAllowedValue`): logged as an error and
   skipped, so one inactive ID doesn't lose the lead.
@@ -86,7 +92,7 @@ to the first campaign. Then:
 
 Each campaign call is a separate Freshway request with its own request ID, and each one is in the
 Freshway request log. The `lead.submitted` line in the app log lists them under `tiers`, and names the
-campaign that decided the lead. Up to five calls per lead count against Freshway's 100-per-minute limit.
+campaign that decided the lead.
 
 `payout` is never sent to the frontend. Every response has an `X-Request-Id` header. Search the logs
 for that ID when you investigate a submission.

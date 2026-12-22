@@ -142,23 +142,39 @@ test('accepted lead: server fields added, payout hidden, safe headers only', asy
   assert.ok(sent.body.submittedAt);
 });
 
-const declined = (leadId, declineReason = 'noBuyerMatch') => ({ status: 200, body: { leadId, status: 'declined', declineReason } });
+const declined = (leadId, declineReason = 'belowMinimumPrice') => ({ status: 200, body: { leadId, status: 'declined', declineReason } });
 const sentCampaigns = () => received.map((r) => r.body.campaignName);
 
-test('declined in every campaign: each is tried in order, last decline returned', async () => {
-  queue.push(declined('L2a'), declined('L2b'), declined('L2c', 'failedFraudChecks'));
+test('noBuyerMatch is final: sent to the first campaign only, never down the ladder', async () => {
+  queue.push(declined('L1n', 'noBuyerMatch'));
+  const r = await post(validLead());
+  assert.equal(r.http, 200);
+  assert.equal(r.json.status, false);
+  assert.equal(r.json.data.declineReason, 'noBuyerMatch');
+  assert.deepEqual(sentCampaigns(), ['PL-40']);
+});
+
+test('failedFraudChecks is final too', async () => {
+  queue.push(declined('L1f', 'failedFraudChecks'));
+  const r = await post(validLead());
+  assert.equal(r.http, 200);
+  assert.deepEqual(sentCampaigns(), ['PL-40']);
+});
+
+test('price declined in every campaign: each is tried in order, last decline returned', async () => {
+  queue.push(declined('L2a'), declined('L2b'), declined('L2c'));
   const r = await post(validLead());
   assert.equal(r.http, 200);
   assert.equal(r.json.status, false);
   assert.equal(r.json.data.leadId, 'L2c');
-  assert.equal(r.json.data.declineReason, 'failedFraudChecks');
+  assert.equal(r.json.data.declineReason, 'belowMinimumPrice');
   assert.deepEqual(sentCampaigns(), ['PL-40', 'PL-20', 'PL-10']);
   // Same lead each time, only the campaign changes.
   assert.equal(new Set(received.map((x) => x.body.submittedAt)).size, 1);
   assert.equal(new Set(received.map((x) => x.headers['x-request-id'])).size, 3);
 });
 
-test('declined at the top, accepted lower down: stops at the first acceptance', async () => {
+test('price declined at the top, accepted lower down: stops at the first acceptance', async () => {
   queue.push(declined('L4a'), { status: 200, body: { leadId: 'L4b', status: 'accepted', redirectUrl: 'https://b.example.com', payout: '20.00' } });
   const r = await post(validLead());
   assert.equal(r.http, 200);
@@ -187,7 +203,7 @@ test('every campaign inactive: generic 502', async () => {
   assert.equal(received.length, 3);
 });
 
-test('Freshway down after a decline: the decline is the answer, no resubmit invited', async () => {
+test('Freshway down after a price decline: the decline is the answer, no resubmit invited', async () => {
   queue.push(declined('L6'), { status: 500, body: { type: '.../errors/internal-error' } });
   const r = await post(validLead());
   assert.equal(r.http, 200);
@@ -196,7 +212,7 @@ test('Freshway down after a decline: the decline is the answer, no resubmit invi
   assert.deepEqual(sentCampaigns(), ['PL-40', 'PL-20']);
 });
 
-test('timeout after a decline stops the ladder and says do not resubmit', async () => {
+test('timeout after a price decline stops the ladder and says do not resubmit', async () => {
   queue.push(declined('L7'), { hang: true });
   const r = await post(validLead());
   assert.equal(r.http, 504);

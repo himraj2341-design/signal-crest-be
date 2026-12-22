@@ -9,6 +9,11 @@ import { logger } from '../utils/logger.js';
 
 // Fields this server fills in. A Freshway error on one of them is our
 // configuration problem, not something the consumer can fix in the form.
+// Decline reasons that mean "too expensive here", so a cheaper campaign might still sell the
+// lead. Freshway documents belowMinimumPrice ("No buyer bid at or above the floor price") but
+// does not return it yet, so today every lead goes to the first campaign only.
+const PRICE_DECLINE_REASONS = new Set(['belowMinimumPrice']);
+
 const SERVER_FIELDS = new Set([
   'campaignName',
   'submittedAt',
@@ -158,8 +163,11 @@ export function createLeadsRouter(config, freshwayClient, ipChecker) {
       userAgent,
     };
 
-    // Campaign ladder: highest price first. Only a "declined" answer moves the lead to the
-    // next campaign. Anything else (accepted, a field error, Freshway down, a timeout) ends it.
+    // Campaign ladder: highest price first. Only a decline about PRICE moves the lead to the
+    // next, cheaper campaign. Every other decline (noBuyerMatch, failedFraudChecks...) is final:
+    // Freshway says not to retry those, and a cheaper campaign asks the same buyers again,
+    // which only creates another rejected lead in the dashboard. Anything else (accepted, a
+    // field error, Freshway down, a timeout) also ends it.
     let out;
     let lastDecline; // the most recent "declined" answer, already mapped for the frontend
     const tiers = [];
@@ -200,8 +208,10 @@ export function createLeadsRouter(config, freshwayClient, ipChecker) {
       const inactiveCampaign =
         tierOut.httpStatus === 502 && tierLog.errorFields?.length === 1 && tierLog.errorFields[0].startsWith('campaignName:');
 
-      if (tierLog.leadStatus === 'declined' || inactiveCampaign) {
-        if (tierLog.leadStatus === 'declined') lastDecline = tierOut;
+      const priceDecline = tierLog.leadStatus === 'declined' && PRICE_DECLINE_REASONS.has(tierLog.declineReason);
+
+      if (priceDecline || inactiveCampaign) {
+        if (priceDecline) lastDecline = tierOut;
         out = tierOut;
         continue;
       }
