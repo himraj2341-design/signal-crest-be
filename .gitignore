@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+
+# Separate batch project for another client
+new/
+
+# Freshway request/response logs (contain personal data)
+logs/
