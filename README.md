@@ -77,14 +77,13 @@ Checks run in this order. The first one that fails stops the request, and nothin
 `4305L,4304L,4303L,4302L,4301L` for $40, $20, $10, $5, $1). After the checks above pass, the lead is sent
 to the first campaign. Then:
 
-- **Declined because of price** (`declineReason: belowMinimumPrice`): the same lead (same `submittedAt`
-  and `consentAt`) is sent to the next, cheaper campaign. If every campaign declines, the frontend gets
-  the last decline. Freshway documents this reason but doesn't return it yet, so today no lead goes
-  past the first campaign.
-- **Declined for any other reason** (`noBuyerMatch`, `failedFraudChecks`...): final, nothing else is sent.
-  Freshway says not to retry these, and a cheaper campaign only asks the same buyers again, which adds
-  another rejected lead to the dashboard. The reasons that move a lead down are in
-  `PRICE_DECLINE_REASONS` in `src/routes/leads.js`.
+- **Declined with `noBuyerMatch` or `belowMinimumPrice`:** the same lead (same `submittedAt` and
+  `consentAt`) is sent to the next, cheaper campaign, until one accepts it. Our Freshway account manager
+  confirmed the same lead may go to every tier. If every campaign declines, the frontend gets the last
+  decline. Each tier shows as its own row in the Freshway dashboard.
+- **Declined with `failedFraudChecks`** (or any other reason): final, nothing else is sent, because a
+  cheaper campaign doesn't change a fraud result. The reasons that move a lead down are in
+  `LADDER_DECLINE_REASONS` in `src/routes/leads.js`.
 - **Accepted:** the ladder stops and the frontend gets the acceptance and its `redirectUrl`.
 - **A campaign Freshway doesn't recognise** (`campaignName: notAllowedValue`): logged as an error and
   skipped, so one inactive ID doesn't lose the lead.

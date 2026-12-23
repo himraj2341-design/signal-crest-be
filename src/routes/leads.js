@@ -9,10 +9,11 @@ import { logger } from '../utils/logger.js';
 
 // Fields this server fills in. A Freshway error on one of them is our
 // configuration problem, not something the consumer can fix in the form.
-// Decline reasons that mean "too expensive here", so a cheaper campaign might still sell the
-// lead. Freshway documents belowMinimumPrice ("No buyer bid at or above the floor price") but
-// does not return it yet, so today every lead goes to the first campaign only.
-const PRICE_DECLINE_REASONS = new Set(['belowMinimumPrice']);
+// Decline reasons that move the lead to the next, cheaper campaign. Our Freshway account manager
+// confirmed the same lead may be sent to every campaign tier: a lead that finds no buyer at $40
+// comes back noBuyerMatch (belowMinimumPrice is documented but not returned), and a cheaper tier
+// may still sell it. failedFraudChecks is not here: it is about the consumer, not the price.
+const LADDER_DECLINE_REASONS = new Set(['noBuyerMatch', 'belowMinimumPrice']);
 
 const SERVER_FIELDS = new Set([
   'campaignName',
@@ -163,11 +164,9 @@ export function createLeadsRouter(config, freshwayClient, ipChecker) {
       userAgent,
     };
 
-    // Campaign ladder: highest price first. Only a decline about PRICE moves the lead to the
-    // next, cheaper campaign. Every other decline (noBuyerMatch, failedFraudChecks...) is final:
-    // Freshway says not to retry those, and a cheaper campaign asks the same buyers again,
-    // which only creates another rejected lead in the dashboard. Anything else (accepted, a
-    // field error, Freshway down, a timeout) also ends it.
+    // Campaign ladder: highest price first. A noBuyerMatch or belowMinimumPrice decline sends the
+    // same lead to the next, cheaper campaign, until one accepts it or the list runs out. Any
+    // other answer (accepted, failedFraudChecks, a field error, Freshway down, a timeout) ends it.
     let out;
     let lastDecline; // the most recent "declined" answer, already mapped for the frontend
     const tiers = [];
@@ -208,7 +207,7 @@ export function createLeadsRouter(config, freshwayClient, ipChecker) {
       const inactiveCampaign =
         tierOut.httpStatus === 502 && tierLog.errorFields?.length === 1 && tierLog.errorFields[0].startsWith('campaignName:');
 
-      const priceDecline = tierLog.leadStatus === 'declined' && PRICE_DECLINE_REASONS.has(tierLog.declineReason);
+      const priceDecline = tierLog.leadStatus === 'declined' && LADDER_DECLINE_REASONS.has(tierLog.declineReason);
 
       if (priceDecline || inactiveCampaign) {
         if (priceDecline) lastDecline = tierOut;

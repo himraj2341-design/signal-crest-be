@@ -145,16 +145,25 @@ test('accepted lead: server fields added, payout hidden, safe headers only', asy
 const declined = (leadId, declineReason = 'belowMinimumPrice') => ({ status: 200, body: { leadId, status: 'declined', declineReason } });
 const sentCampaigns = () => received.map((r) => r.body.campaignName);
 
-test('noBuyerMatch is final: sent to the first campaign only, never down the ladder', async () => {
-  queue.push(declined('L1n', 'noBuyerMatch'));
+test('noBuyerMatch moves the lead down the ladder until a campaign accepts it', async () => {
+  queue.push(declined('L1n', 'noBuyerMatch'), declined('L1m', 'noBuyerMatch'), { status: 200, body: { leadId: 'L1s', status: 'accepted', price: 10, redirectUrl: 'https://lender.example/go' } });
   const r = await post(validLead());
   assert.equal(r.http, 200);
-  assert.equal(r.json.status, false);
-  assert.equal(r.json.data.declineReason, 'noBuyerMatch');
-  assert.deepEqual(sentCampaigns(), ['PL-40']);
+  assert.equal(r.json.status, true);
+  assert.equal(r.json.data.leadId, 'L1s');
+  assert.deepEqual(sentCampaigns(), ['PL-40', 'PL-20', 'PL-10']);
 });
 
-test('failedFraudChecks is final too', async () => {
+test('noBuyerMatch in every campaign: all tried, last decline returned', async () => {
+  queue.push(declined('N1', 'noBuyerMatch'), declined('N2', 'noBuyerMatch'), declined('N3', 'noBuyerMatch'));
+  const r = await post(validLead());
+  assert.equal(r.json.status, false);
+  assert.equal(r.json.data.leadId, 'N3');
+  assert.equal(r.json.data.declineReason, 'noBuyerMatch');
+  assert.deepEqual(sentCampaigns(), ['PL-40', 'PL-20', 'PL-10']);
+});
+
+test('failedFraudChecks is final: never sent down the ladder', async () => {
   queue.push(declined('L1f', 'failedFraudChecks'));
   const r = await post(validLead());
   assert.equal(r.http, 200);
