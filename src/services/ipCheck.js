@@ -81,6 +81,46 @@ function proxycheck({ apiKey, baseUrl = 'https://proxycheck.io' }) {
   };
 }
 
+// https://www.iplocate.io/docs — needs a free key (1,000/day). Key sent as the apikey parameter.
+function iplocate({ apiKey, baseUrl = 'https://iplocate.io' }) {
+  return {
+    name: 'iplocate.io',
+    enabled: Boolean(apiKey),
+    async lookup(ip, timeoutMs) {
+      const json = await getJson(`${baseUrl}/api/lookup/${encodeURIComponent(ip)}?apikey=${encodeURIComponent(apiKey)}`, { timeoutMs });
+      const p = json.privacy;
+      if (!p || typeof p !== 'object') throw new ProviderError('missing privacy');
+      return {
+        countryCode: requireString(json.country_code, 'country'),
+        isDatacenter: Boolean(p.is_hosting),
+        isVpn: Boolean(p.is_vpn),
+        isProxy: Boolean(p.is_proxy) || Boolean(p.is_anonymous),
+        isTor: Boolean(p.is_tor),
+      };
+    },
+  };
+}
+
+// https://iphub.info/api — needs a free key (1,000/day). block: 0 residential/business,
+// 1 non-residential (hosting, VPN, proxy), 2 mixed (shared or uncertain: allowed).
+function iphub({ apiKey, baseUrl = 'https://v2.api.iphub.info' }) {
+  return {
+    name: 'iphub.info',
+    enabled: Boolean(apiKey),
+    async lookup(ip, timeoutMs) {
+      const json = await getJson(`${baseUrl}/ip/${encodeURIComponent(ip)}`, { headers: { 'X-Key': apiKey }, timeoutMs });
+      if (typeof json.block !== 'number') throw new ProviderError('missing block');
+      return {
+        countryCode: requireString(json.countryCode, 'country'),
+        isDatacenter: json.block === 1,
+        isVpn: false,
+        isProxy: false,
+        isTor: false,
+      };
+    },
+  };
+}
+
 // https://ipquery.io — no key. Limits and commercial terms are not published.
 function ipquery({ baseUrl = 'https://api.ipquery.io' }) {
   return {
@@ -121,6 +161,8 @@ export function createIpChecker(config, providers) {
     providers ?? [
       ipapiIs({ apiKey: config.ipapiIsApiKey }),
       proxycheck({ apiKey: config.proxycheckApiKey }),
+      iplocate({ apiKey: config.iplocateApiKey }),
+      iphub({ apiKey: config.iphubApiKey }),
       ipquery({}),
     ]
   ).filter((p) => p.enabled);
@@ -158,4 +200,4 @@ export function createIpChecker(config, providers) {
   return { check, providers: list.map((p) => p.name) };
 }
 
-export const providerFactories = { ipapiIs, proxycheck, ipquery };
+export const providerFactories = { ipapiIs, proxycheck, iplocate, iphub, ipquery };

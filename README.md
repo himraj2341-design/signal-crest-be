@@ -61,12 +61,15 @@ Checks run in this order. The first one that fails stops the request, and nothin
    `src/validation/leadValidation.js` (`ELIGIBILITY`).
 3. **IP:** the request IP (as seen through nginx) must be in the US and must not be a data center,
    VPN, proxy or Tor. Fails with **403** and `data.reason` set to `nonUsIp` or `nonResidentialIp`.
-   - The providers (ipapi.is if its key is set, proxycheck.io, ipquery.io) are tried in random order,
+   - The providers (proxycheck.io and ipquery.io always; ipapi.is, iplocate.io and iphub.info when their
+     keys are set) are tried in random order,
      and the first one that answers decides.
    - Results are cached in memory for 6 hours per IP.
    - If no provider answers, the lead is sent anyway, and `ip_check.unavailable` is logged.
    - Providers sometimes disagree. Google's 8.8.8.8 is "datacenter" to ipquery.io but "Business"
      (allowed) to proxycheck.io, so a borderline IP can pass on one request and fail on the next.
+   - iphub.info only says whether an IP is residential: `block: 1` (hosting, VPN, proxy) is refused,
+     `block: 2` (mixed or uncertain) is allowed.
 
 ### Campaign ladder
 

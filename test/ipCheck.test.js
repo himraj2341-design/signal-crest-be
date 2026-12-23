@@ -32,6 +32,15 @@ const responses = {
       },
     },
   },
+  iplocate: {
+    [RESIDENTIAL_US]: { ip: RESIDENTIAL_US, country_code: 'US', privacy: { is_abuser: false, is_anonymous: false, is_bogon: false, is_hosting: false, is_icloud_relay: false, is_proxy: false, is_tor: false, is_vpn: false } },
+    [VPN_US]: { ip: VPN_US, country_code: 'US', privacy: { is_abuser: false, is_anonymous: true, is_bogon: false, is_hosting: false, is_icloud_relay: false, is_proxy: false, is_tor: false, is_vpn: true } },
+  },
+  iphub: {
+    [RESIDENTIAL_US]: { ip: RESIDENTIAL_US, countryCode: 'US', countryName: 'United States', asn: 7922, isp: 'COMCAST', block: 0 },
+    [VPN_US]: { ip: VPN_US, countryCode: 'US', countryName: 'United States', asn: 16509, isp: 'AMAZON', block: 1 },
+    [UK]: { ip: UK, countryCode: 'GB', countryName: 'United Kingdom', asn: 2856, isp: 'BT', block: 2 },
+  },
   ipquery: {
     [RESIDENTIAL_US]: {
       ip: RESIDENTIAL_US,
@@ -54,6 +63,8 @@ const mock = http.createServer((req, res) => {
   if (url.pathname.startsWith('/ipapi/')) body = responses.ipapi[url.searchParams.get('q')];
   else if (url.pathname.startsWith('/proxycheck/v3/')) body = responses.proxycheck[url.pathname.split('/').pop()];
   else if (url.pathname.startsWith('/ipquery/')) body = responses.ipquery[url.pathname.split('/').pop()];
+  else if (url.pathname.startsWith('/iplocate/api/lookup/')) body = responses.iplocate[url.pathname.split('/').pop()];
+  else if (url.pathname.startsWith('/iphub/ip/')) body = responses.iphub[url.pathname.split('/').pop()];
   if (url.pathname.startsWith('/down/')) {
     res.writeHead(503);
     return res.end();
@@ -95,6 +106,27 @@ test('proxycheck.io: Hosting network type counts as a data center', async () => 
   const r = await only(p).check(VPN_US);
   assert.equal(r.allowed, false);
   assert.equal(r.detail, 'isDatacenter');
+});
+
+test('iplocate.io: parses privacy flags, sends key as apikey, skipped without a key', async () => {
+  const p = providerFactories.iplocate({ apiKey: 'k3', baseUrl: `${base}/iplocate` });
+  requests = [];
+  assert.equal((await only(p).check(RESIDENTIAL_US)).allowed, true);
+  assert.match(requests[0].url, /\?apikey=k3$/);
+  const r = await only(p).check(VPN_US);
+  assert.equal(r.reason, 'nonResidentialIp');
+  assert.equal(r.detail, 'isVpn,isProxy');
+  assert.equal(providerFactories.iplocate({}).enabled, false);
+});
+
+test('iphub.info: block 1 is non-residential, block 2 (mixed) is allowed, key in X-Key', async () => {
+  const p = providerFactories.iphub({ apiKey: 'k4', baseUrl: `${base}/iphub` });
+  requests = [];
+  assert.equal((await only(p).check(RESIDENTIAL_US)).allowed, true);
+  assert.equal(requests[0].headers['x-key'], 'k4');
+  assert.equal((await only(p).check(VPN_US)).detail, 'isDatacenter');
+  assert.equal((await only(p).check(UK)).reason, 'nonUsIp'); // country is checked before block
+  assert.equal(providerFactories.iphub({}).enabled, false);
 });
 
 test('ipquery.io: parses risk flags', async () => {

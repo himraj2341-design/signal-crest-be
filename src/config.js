@@ -105,6 +105,8 @@ export function loadConfig(env = process.env) {
     ipCheckEnabled: env.IP_CHECK_ENABLED?.trim() !== 'false',
     ipapiIsApiKey: env.IPAPI_IS_API_KEY?.trim() || undefined,
     proxycheckApiKey: env.PROXYCHECK_API_KEY?.trim() || undefined,
+    iplocateApiKey: env.IPLOCATE_API_KEY?.trim() || undefined,
+    iphubApiKey: env.IPHUB_API_KEY?.trim() || undefined,
     ipCheckTimeoutMs: 3_000,
 
     freshwayBaseUrl,
