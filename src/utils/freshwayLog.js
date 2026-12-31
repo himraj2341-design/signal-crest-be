@@ -11,17 +11,17 @@ function mask(value) {
   return s.length <= 4 ? '****' : `${'*'.repeat(s.length - 4)}${s.slice(-4)}`;
 }
 
-const FILE_RE = /^freshway-(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
 /**
- * Logs every request sent to Freshway and Freshway's answer, as JSON lines in
- * <dir>/freshway-YYYY-MM-DD.jsonl (UTC date). Each attempt writes:
+ * Logs every request sent to a lead network and its answer, as JSON lines in
+ * <dir>/<name>-YYYY-MM-DD.jsonl (UTC date): freshway-... for Freshway, maxcash-... for MaxCash. Each attempt writes:
  *   {"event":"request", requestId, attempt, url, body}           before it is sent
  *   {"event":"response", requestId, attempt, httpStatus, headers, body, durationMs}
  *   or {"event":"no_response", requestId, attempt, error, timedOut, durationMs}
  * The two lines of one attempt share requestId + attempt.
  */
-export function createFreshwayLog({ enabled = true, dir, fullPii = false, retentionDays = 90 }) {
+export function createFreshwayLog({ enabled = true, dir, fullPii = false, retentionDays = 90, name = 'freshway' }) {
+  const FILE_RE = new RegExp(`^${name}-(\\d{4}-\\d{2}-\\d{2})\\.jsonl$`);
   if (!enabled) {
     const noop = async () => {};
     return { request: noop, response: noop, noResponse: noop };
@@ -35,11 +35,11 @@ export function createFreshwayLog({ enabled = true, dir, fullPii = false, retent
     if (!retentionDays || lastCleanup === today) return;
     lastCleanup = today;
     const cutoff = new Date(Date.now() - retentionDays * 86_400_000).toISOString().slice(0, 10);
-    for (const name of readdirSync(dir)) {
-      const m = FILE_RE.exec(name);
+    for (const fileName of readdirSync(dir)) {
+      const m = FILE_RE.exec(fileName);
       if (m && m[1] < cutoff) {
         try {
-          unlinkSync(path.join(dir, name));
+          unlinkSync(path.join(dir, fileName));
         } catch {
           /* ignore */
         }
@@ -50,7 +50,7 @@ export function createFreshwayLog({ enabled = true, dir, fullPii = false, retent
   async function write(entry) {
     const now = new Date().toISOString();
     const day = now.slice(0, 10);
-    const file = path.join(dir, `freshway-${day}.jsonl`);
+    const file = path.join(dir, `${name}-${day}.jsonl`);
     try {
       cleanup(day);
       await appendFile(file, `${JSON.stringify({ time: now, ...entry })}\n`, { mode: 0o600 });

@@ -5,7 +5,7 @@ import { createLeadsRouter } from './routes/leads.js';
 import { sendResponse } from './utils/response.js';
 import { logger } from './utils/logger.js';
 
-export function createApp(config, freshwayClient, ipChecker) {
+export function createApp(config, freshwayClient, ipChecker, maxcashClient) {
   const app = express();
 
   // Behind nginx: lets req.ip be the consumer's IP from X-Forwarded-For.
@@ -23,7 +23,7 @@ export function createApp(config, freshwayClient, ipChecker) {
   app.use(express.json({ limit: '20kb' }));
 
   app.get('/health', (req, res) => sendResponse(res, 200, true, 'OK'));
-  app.use('/api', createLeadsRouter(config, freshwayClient, ipChecker));
+  app.use('/api', createLeadsRouter(config, freshwayClient, ipChecker, maxcashClient));
 
   app.use((req, res) => sendResponse(res, 404, false, 'Not found.'));
 

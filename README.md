@@ -1,12 +1,18 @@
 # signal-crest-be
 
 A small Express backend. The frontend posts a personal-loan lead to it. The server adds the
-server-side values and forwards the lead to the
-[Freshway Leads server-to-server API](https://docs.freshwayleads.com/personal-loans/server-to-server/).
-Nothing is stored.
+server-side values and forwards the lead to one lead network, chosen with `LEAD_NETWORK` in `.env`:
+
+- `freshway` (default): the
+  [Freshway Leads server-to-server API](https://docs.freshwayleads.com/personal-loans/server-to-server/);
+- `maxcash`: the MaxCash hybrid-leads API (see [MaxCash](#maxcash)).
+
+Nothing is stored. The frontend is the same for both: the answer always has the same
+`{ status, message, data }` shape.
 
 ```
 Browser ──POST /api/leads──▶ this server ──POST /v1/personal-loans/leads──▶ Freshway
+                                         └─POST /tmg/api/application_add──▶ MaxCash
         ◀── { status, message, data } ──        ◀── accepted / declined / error ──
 ```
 
@@ -122,6 +128,44 @@ Returns `{ "status": true, "message": "OK", "data": {} }`.
 - **Logging:** One JSON line per submission, with `leadId`, `leadStatus`, `declineReason`, request IDs,
   error types and the names of failing fields. Request bodies (SSN, bank details) are never logged.
 
+## MaxCash
+
+Set `LEAD_NETWORK=maxcash` and `MAXCASH_API_KEY` (the **hybrid** key MaxCash gives you, not a
+title-loan key), then restart. The Freshway settings can stay in `.env`; they are not used.
+
+- **One submission per lead.** There is no campaign ladder: MaxCash refuses the same phone or email
+  again for about 30 days.
+- **Request:** `POST https://affiliate.army/tmg/api/application_add` with a JSON body. The key is in the
+  body (`api_key`), not a header. The form's values are converted to MaxCash's fields in
+  `src/services/maxcashClient.js` (`toMaxcashBody`): for example `biweekly` → `biWeekly`, months at an
+  address → years + months, `fullTime` → `employment`. The fixed "no vehicle" block
+  (`vehicle_owned 0`, `vehicle_mileage 1000000`, `vehicle_year 1990`, `vehicle_model_id 1000001`) is
+  always sent. `sms` is `1` because the consent the consumer must tick covers text messages.
+- **Not sent to MaxCash:** SSN, bank account and routing number, IP address, user agent and the consent
+  text. MaxCash's format has no fields for them.
+- **Tracking:** `ApplicationAnalytic` carries `RequestID` (our `X-Request-Id`) and `SubID` when the
+  frontend sends `subId`.
+- **Test mode:** with `MAXCASH_TEST_MODE=true` MaxCash checks the lead but creates nothing, and the id is
+  always `-1`. Set it to `false` to go live.
+- **Consent:** set `MAXCASH_CONSENT_LANGUAGE` so the text on the form names the partners a MaxCash lead
+  is shared with. Without it, `CONSENT_LANGUAGE` is used.
+
+What the frontend gets back (same shape as Freshway):
+
+| MaxCash answer | HTTP | `data` |
+|---|---|---|
+| `status: success` | 200 | `{ leadId: <application id>, status: "accepted" }` (no `redirectUrl`) |
+| "we have your application on file" | 200 | `{ status: "duplicate" }` |
+| "we don't service that state" | 200 | `{ status: "declined", declineReason: "stateNotServiced" }` |
+| field errors on a field the consumer typed | 400 | `{ errors: [{ field, code, message }] }`, using the form's field names |
+| field errors on our part (key, vehicle block) | 502 | `{}` (logged as an error) |
+| any other `fail` | 200 | `{ status: "declined", declineMessage }` (logged as an error) |
+| MaxCash down / 5xx | 503 | `{}` |
+| no answer in 30 s | 504 | `{}` (do not resubmit) |
+
+Every call is logged in `logs/maxcash-YYYY-MM-DD.jsonl`, in the same format as the Freshway request log
+below. `api_key` is never logged and the licence number is masked.
+
 ## Freshway request log
 
 Every call to Freshway is logged in `logs/freshway-YYYY-MM-DD.jsonl` (UTC date), one JSON object per line.
@@ -164,8 +208,9 @@ If you change the button text, change the consent text too.
 1. Install Node 20.12+ (22 or 24 recommended). Copy the project, run `npm ci --omit=dev`, then create
    `.env` with the production values:
    - `NODE_ENV=production`
-   - `FRESHWAY_BASE_URL=https://api.freshwayleads.com`
-   - a `fw_live_sk_` key
+   - `LEAD_NETWORK=freshway` or `maxcash`
+   - for Freshway: `FRESHWAY_BASE_URL=https://api.freshwayleads.com` and a `fw_live_sk_` key
+   - for MaxCash: `MAXCASH_API_KEY` and `MAXCASH_TEST_MODE=false`
    - `CORS_ORIGINS=https://your-frontend-domain`
    - no `FALLBACK_IP_ADDRESS`
 
@@ -218,7 +263,10 @@ src/
   config.js                   reads and validates environment variables
   routes/leads.js             POST /api/leads, GET /api/consent-language, response mapping
   services/freshwayClient.js  HTTP call to Freshway: timeouts, safe retries
+  services/maxcashClient.js   MaxCash: form values -> MaxCash fields, HTTP call, field-error mapping
+  services/ipCheck.js         US consumer IP check
   validation/leadValidation.js  presence and type checks, field whitelist
   utils/                      response helper, JSON logger
 test/leads.test.js            tests against a mock Freshway server
+test/maxcash.test.js          tests against a mock MaxCash server
 ```

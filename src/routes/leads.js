@@ -4,6 +4,7 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { validateLead, checkEligibility } from '../validation/leadValidation.js';
 import { FreshwayNetworkError } from '../services/freshwayClient.js';
+import { MaxcashNetworkError, maxcashFieldErrors } from '../services/maxcashClient.js';
 import { sendResponse } from '../utils/response.js';
 import { logger } from '../utils/logger.js';
 
@@ -98,7 +99,75 @@ function mapFreshwayResult(result, log) {
   return { httpStatus: busy ? 503 : 502, status: false, message: MESSAGES.unavailable, data: {} };
 }
 
-export function createLeadsRouter(config, freshwayClient, ipChecker) {
+/**
+ * Turns MaxCash's answer into the same { status, message, data } response the frontend already
+ * handles for Freshway: accepted / declined / duplicate (200), field errors (400), our problem (502),
+ * MaxCash busy or down (503). MaxCash has no redirect URL.
+ */
+function mapMaxcashResult(result, log) {
+  const { httpStatus, body } = result;
+  if (typeof body?.test_mode === 'boolean' || body?.test_mode === 1) log.testMode = Boolean(body.test_mode);
+
+  if (body?.status === 'success') {
+    const leadId = body.data?.application?.id != null ? String(body.data.application.id) : undefined;
+    log.leadId = leadId;
+    log.leadStatus = 'accepted';
+    return { httpStatus: 200, status: true, message: MESSAGES.accepted, data: { leadId, status: 'accepted' } };
+  }
+
+  if (body?.status === 'fail') {
+    const fieldErrors = maxcashFieldErrors(body.data);
+    const text = [body.message, ...fieldErrors.map((e) => e.message)].filter(Boolean).join(' ');
+    log.message = body.message;
+    if (fieldErrors.length) log.errorFields = fieldErrors.map((e) => `${e.section}.${e.field}`);
+
+    // "Thanks for applying, we have your application on file..." (same phone or email in ~30 days)
+    if (/application on file/i.test(text)) {
+      log.leadStatus = 'duplicate';
+      return { httpStatus: 200, status: false, message: MESSAGES.duplicate, data: { status: 'duplicate' } };
+    }
+    // "Sorry, we don't service that state"
+    if (/service that state/i.test(text)) {
+      log.leadStatus = 'declined';
+      log.declineReason = 'stateNotServiced';
+      return {
+        httpStatus: 200,
+        status: false,
+        message: MESSAGES.declined,
+        data: { status: 'declined', declineReason: 'stateNotServiced', declineMessage: body.message },
+      };
+    }
+    if (fieldErrors.length) {
+      // An error on a field the consumer typed goes back to the form; anything else (api_key,
+      // the vehicle block...) is our configuration.
+      if (fieldErrors.every((e) => e.formField)) {
+        const seen = new Set();
+        const errors = [];
+        for (const e of fieldErrors) {
+          if (seen.has(e.formField)) continue;
+          seen.add(e.formField);
+          errors.push({ field: e.formField, code: 'invalidFormat', message: e.message });
+        }
+        return { httpStatus: 400, status: false, message: MESSAGES.invalid, data: { errors } };
+      }
+      log.level = 'error';
+      return { httpStatus: 502, status: false, message: MESSAGES.unavailable, data: {} };
+    }
+    // A rejection without field errors that we don't recognise: not accepted. Logged as an
+    // error so a configuration problem (a wrong key, for example) is noticed.
+    log.level = 'error';
+    log.leadStatus = 'declined';
+    return { httpStatus: 200, status: false, message: MESSAGES.declined, data: { status: 'declined', declineMessage: body.message } };
+  }
+
+  // No usable answer.
+  log.level = 'error';
+  log.errorDetail = body?.unparsedBody ?? body?.message;
+  const busy = httpStatus === 429 || httpStatus >= 500;
+  return { httpStatus: busy ? 503 : 502, status: false, message: MESSAGES.unavailable, data: {} };
+}
+
+export function createLeadsRouter(config, freshwayClient, ipChecker, maxcashClient) {
   const router = Router();
 
   const limiter = rateLimit({
@@ -164,6 +233,29 @@ export function createLeadsRouter(config, freshwayClient, ipChecker) {
       userAgent,
     };
 
+    if (config.leadNetwork === 'maxcash') {
+      // One submission per lead: MaxCash refuses the same phone or email again for ~30 days.
+      let out;
+      try {
+        const result = await maxcashClient.submitLead(payload, { requestId });
+        log.httpStatus = result.httpStatus;
+        log.attempts = result.attempts;
+        out = mapMaxcashResult(result, log);
+      } catch (err) {
+        if (!(err instanceof MaxcashNetworkError)) throw err;
+        log.level = 'error';
+        log.networkError = err.code;
+        log.timedOut = err.timedOut;
+        log.attempts = err.attempts;
+        out = err.timedOut
+          ? { httpStatus: 504, status: false, message: MESSAGES.timeout, data: {} }
+          : { httpStatus: 503, status: false, message: MESSAGES.unavailable, data: {} };
+      }
+      const { level = 'info', ...fields } = log;
+      logger[level]('lead.submitted', { ...fields, network: 'maxcash', responseStatus: out.httpStatus, durationMs: Date.now() - started });
+      return sendResponse(res, out.httpStatus, out.status, out.message, out.data);
+    }
+
     // Campaign ladder: highest price first. A noBuyerMatch or belowMinimumPrice decline sends the
     // same lead to the next, cheaper campaign, until one accepts it or the list runs out. Any
     // other answer (accepted, failedFraudChecks, a field error, Freshway down, a timeout) ends it.
@@ -226,6 +318,7 @@ export function createLeadsRouter(config, freshwayClient, ipChecker) {
     const decided = tiers.findLast((t) => t.leadStatus);
     logger[level]('lead.submitted', {
       ...log,
+      network: 'freshway',
       campaign: decided?.campaign,
       leadStatus: decided?.leadStatus,
       leadId: decided?.leadId,
